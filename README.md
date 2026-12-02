@@ -1,8 +1,8 @@
 # ffb-firmware
 
-FFB Game의 포스 피드백 핸들 모터를 Cytron MD20A 모터 드라이버로 돌리는 아두이노 펌웨어예요. 게임 쪽 짝은 ffb-game의 `scripts/arduino_link.gd`예요.
+FFB Game의 포스 피드백 핸들 펌웨어예요. 모터는 Cytron MD20A로 돌리고, 핸들과 두 페달의 각도는 AS5600 세 개의 아날로그 출력(OUT)으로 읽어요. 게임 쪽 짝은 ffb-game의 `scripts/arduino_link.gd`예요.
 
-지금은 게임에서 MD20A로 가는 방향만 있어요. 엔코더와 페달은 아직 읽지 않고 STATE도 보내지 않아요. STATE가 없으면 게임은 키보드 조향을 그대로 쓰면서 물리 틱마다(120Hz) FORCE를 보내요.
+AS5600은 I2C 주소가 하나로 고정이라 멀티플렉서 없이는 여러 개를 I2C로 읽을 수 없어요. 그래서 OUT 핀을 analogRead로 읽어요.
 
 ## 통신
 
@@ -16,36 +16,48 @@ CRC는 CRC-8/SMBUS(다항식 0x07, 시작값 0)로 종류와 값 바이트에 �
 
 | 종류 | 방향 | 크기 | 값 |
 |---|---|---|---|
-| 0x01 STATE | 아두이노에서 PC | 13바이트 | int32 엔코더 카운트, uint16 가속 페달 ADC, uint16 브레이크 ADC, uint8 버튼, uint8 마지막으로 받은 FORCE 순번 |
+| 0x01 STATE | 아두이노에서 PC | 13바이트 | int32 핸들 카운트(센서 한 바퀴 1024), uint16 가속 페달 ADC, uint16 브레이크 ADC, uint8 버튼, uint8 마지막으로 받은 FORCE 순번 |
 | 0x02 FORCE | PC에서 아두이노 | 6바이트 | uint8 순번, int16 힘(-32767..32767, 양수 = 시계 방향) |
 | 0x03 CENTER | PC에서 아두이노 | 3바이트 | 지금 핸들 위치를 가운데로 |
 
 - 속도는 1,000,000bps예요. 16MHz AVR에서 오차가 0%인 속도예요. 바꾸려면 `BAUD_RATE`와 게임의 `ArduinoLink.baud_rate`를 같이 바꿔요.
-- STATE 규약은 엔코더를 붙일 때 쓰려고 `protocol.h`에 남겨 두었어요. CENTER는 받아도 지금은 무시해요.
+- STATE는 1ms마다 보내요. 버튼은 아직 없어서 0이에요.
+- CENTER를 받으면 지금 핸들 위치를 0으로 잡아요. 전원을 켰을 때의 위치가 처음 가운데예요.
 - 200ms 동안 FORCE가 안 오면 모터를 꺼요(PWM을 0으로).
 - 깨진 프레임은 CRC로 걸러 내고 다음 0xA5부터 다시 읽어요.
 
 예시 바이트(16진수):
 
 ```
-STATE  엔코더 1200, 가속 500, 브레이크 100, 버튼 1, 순번 7   A501B0040000F4016400010735
+STATE  핸들 1200, 가속 500, 브레이크 100, 버튼 1, 순번 7     A501B0040000F4016400010735
 FORCE  순번 7, 힘 16384                                    A502070040FD
 CENTER                                                     A50309
 ```
 
-## 배선(MD20A)
+## 배선
 
-| MD20A | 아두이노 |
+| 부품 | 아두이노 |
 |---|---|
-| PWM | D9 |
-| DIR | D8 |
-| GND | GND |
+| MD20A PWM | D3 |
+| MD20A DIR | D4 |
+| MD20A GND | GND |
+| 핸들 AS5600 OUT | A0 |
+| 가속 페달 AS5600 OUT | A1 |
+| 브레이크 페달 AS5600 OUT | A2 |
 
+- AS5600마다 VCC 5V와 GND를 잇고, DIR 핀은 GND나 VCC에 꼭 이어요. DIR은 각도가 커지는 방향을 정하고, 떠 있으면 값이 흔들려요.
+- AS5600 기본 출력은 한 바퀴에 0V에서 VCC까지라서 analogRead로 한 바퀴가 1024카운트예요(약 0.35도).
 - 모터는 MD20A의 MA, MB에, 모터 전원(6~30V)은 MD20A의 전원 단자에 따로 연결해요.
 - MD20A 동작: PWM이 LOW면 브레이크(MA, MB 둘 다 LOW), PWM이 HIGH일 때 DIR LOW면 MA가 HIGH, DIR HIGH면 MB가 HIGH예요.
-- Uno, Nano(ATmega328P)에서는 Timer1로 D9에 20kHz PWM(0~799, 800단계)을 내요. MD20A가 받는 최대 주파수이고 사람 귀에 안 들려요. `analogWrite`를 쓰면 D9가 490Hz라 모터에서 소리가 나요. 다른 보드에서는 `analogWrite`(256단계)로 내요.
-- 게임에서 힘이 양수면 시계 방향이에요. 핸들이 반대로 돌면 `MOTOR_INVERT`를 true로 바꾸거나 MA, MB 선을 바꿔요. 게임의 `ArduinoLink.invert_force`로 바꿔도 돼요.
+- 힘이 양수(시계 방향)면 DIR HIGH예요. 핸들이 반대로 돌면 `MOTOR_INVERT`를 true로 바꾸거나 MA, MB 선을 바꿔요. 게임의 `ArduinoLink.invert_force`로 바꿔도 돼요.
 - 힘 0일 때 MD20A는 브레이크 상태라 모터 단자가 짧게 이어져요. 손으로 돌리면 조금 묵직하게 느껴질 수 있어요.
+
+## AS5600 읽기
+
+- 핸들: 1ms마다 한 번 읽어요. 두 번 읽은 값 차이가 반 바퀴(512)보다 크면 센서의 0점을 지난 것으로 보고 바퀴 수를 이어서 세요. 그래서 핸들이 여러 바퀴 돌아도 카운트가 끊기지 않아요.
+- 0점을 지나는 순간 출력이 0V와 VCC 사이를 오가는 도중에 읽히면 엉뚱한 값이 나올 수 있어요. 그래서 한 번에 64카운트(약 22도)보다 크게 변한 값은 버려요. 같은 값이 3번 넘게 이어지면 진짜로 보고 받아들여요.
+- 페달: 0~1023 값을 그대로 보내고, 게임의 `throttle_raw_min/max`, `brake_raw_min/max`로 눌린 정도를 계산해요. 페달이 움직이는 범위가 센서의 0점(1023에서 0으로 넘어가는 곳)을 지나면 값이 튀어요. 그럴 때는 `THROTTLE_OFFSET`, `BRAKE_OFFSET`을 더해서 0점을 범위 밖으로 옮겨요.
+- 게임의 `ArduinoLink.counts_per_degree`는 센서가 핸들 축에 바로 붙어 있으면 1024 / 360 = 2.844예요. 기어나 벨트로 감속하면 감속비를 곱해요.
 
 ## 지연을 더 줄이려면
 
@@ -62,4 +74,4 @@ cl /nologo /EHsc /W4 firmware_test.cpp && firmware_test.exe      (Visual Studio 
 g++ -Wall -Wextra -o firmware_test firmware_test.cpp && ./firmware_test
 ```
 
-CRC, 프레임 만들기와 읽기, 잡음 속 프레임 찾기, Timer1 20kHz 설정, 힘에 따른 DIR과 듀티, 깨진 프레임 무시, 힘 0일 때 PWM 끄기, 감시 타이머를 확인해요. 시험은 Uno로 빌드한 것처럼 Timer1 레지스터를 흉내 내서 돌려요.
+CRC, 프레임 만들기와 읽기, 잡음 속 프레임 찾기를 확인해요. 스케치는 STATE 내용과 FORCE 순번, 보고 주기, 핸들이 센서 0점을 양쪽으로 지날 때와 여러 바퀴 돌 때의 카운트, 튀는 값 버리기, CENTER, 페달 오프셋, 송신 버퍼가 찼을 때 건너뛰기, 힘에 따른 DIR과 PWM, 깨진 프레임 무시, 감시 타이머를 확인해요.

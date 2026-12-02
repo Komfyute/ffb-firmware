@@ -3,7 +3,6 @@
 //   GCC:  g++ -Wall -Wextra -o firmware_test firmware_test.cpp && ./firmware_test
 // The byte vectors are the same ones tests/vehicle_tests.gd checks in the game.
 #define _CRT_SECURE_NO_WARNINGS
-#define __AVR_ATmega328P__
 #include <stdio.h>
 #include "arduino_stub.h"
 #include "../ffb-firmware.ino"
@@ -29,6 +28,18 @@ static std::vector<uint8_t> hex(const char *text) {
 
 static void send(const std::vector<uint8_t> &bytes) {
   Serial.rx.insert(Serial.rx.end(), bytes.begin(), bytes.end());
+}
+
+// Runs one report interval and returns the steering counts of the STATE sent.
+static long report() {
+  Serial.tx.clear();
+  stub_micros += REPORT_INTERVAL_US;
+  loop();
+  if (Serial.tx.size() != FFB_STATE_SIZE) {
+    return -999999;
+  }
+  return (long)((uint32_t)Serial.tx[2] | ((uint32_t)Serial.tx[3] << 8) | ((uint32_t)Serial.tx[4] << 16) |
+                ((uint32_t)Serial.tx[5] << 24));
 }
 
 int main() {
@@ -68,51 +79,107 @@ int main() {
   }
   CHECK(frames == 2);
 
-  // Sketch, built as for an Uno/Nano (Timer1 at 20 kHz).
+  // Sketch.
+  stub_analog[STEERING_PIN] = 1000;
+  stub_analog[THROTTLE_PIN] = 500;
+  stub_analog[BRAKE_PIN] = 100;
   setup();
-  CHECK(ICR1 == 799);
-  CHECK(TCCR1A == _BV(WGM11));
-  CHECK(TCCR1B == (_BV(WGM13) | _BV(WGM12) | _BV(CS10)));
-  CHECK((TCCR1A & _BV(COM1A1)) == 0 && stub_digital[MOTOR_PWM] == LOW);
+  CHECK(stub_pwm[MOTOR_PWM] == 0);
 
-  // Half power clockwise: DIR low, duty 400 of 800.
+  // Half power clockwise (DIR high, PWM 127); the next report echoes sequence 7.
   stub_millis = 1000;
   send(hex("A502070040FD"));
   loop();
-  CHECK(stub_digital[MOTOR_DIR] == LOW);
-  CHECK(OCR1A == 400);
-  CHECK((TCCR1A & _BV(COM1A1)) != 0);
+  CHECK(stub_digital[MOTOR_DIR] == HIGH);
+  CHECK(stub_pwm[MOTOR_PWM] == 127);
+  CHECK(report() == 0);
+  CHECK(Serial.tx.size() == FFB_STATE_SIZE);
+  if (Serial.tx.size() == FFB_STATE_SIZE) {
+    CHECK(Serial.tx[0] == 0xA5 && Serial.tx[1] == FFB_STATE);
+    CHECK(Serial.tx[6] == (500 & 0xFF) && Serial.tx[7] == (500 >> 8));
+    CHECK(Serial.tx[8] == 100 && Serial.tx[9] == 0);
+    CHECK(Serial.tx[11] == 7);
+    CHECK(ffb_crc8(&Serial.tx[1], FFB_STATE_SIZE - 2) == Serial.tx[FFB_STATE_SIZE - 1]);
+  }
+
+  // No new report before the interval has passed.
+  Serial.tx.clear();
+  stub_micros += REPORT_INTERVAL_US / 2;
+  loop();
+  CHECK(Serial.tx.empty());
+  stub_micros += REPORT_INTERVAL_US / 2;
+
+  // Steering across the sensor's zero, both ways: 1000 -> 1010 -> 20 is +34.
+  stub_analog[STEERING_PIN] = 1010;
+  CHECK(report() == 10);
+  stub_analog[STEERING_PIN] = 20;
+  CHECK(report() == 44);
+  stub_analog[STEERING_PIN] = 1000;
+  CHECK(report() == 0);
+
+  // Several turns at 50 counts per report: 1500 counts is about 1.5 turns.
+  const long expected = 1500;
+  for (int i = 0; i < 30; i++) {
+    stub_analog[STEERING_PIN] = (stub_analog[STEERING_PIN] + 50) % 1024;
+    report();
+  }
+  CHECK(report() == expected);
+
+  // One bad sample (a jump of 300) is skipped; the next good one is used.
+  int good = stub_analog[STEERING_PIN];
+  stub_analog[STEERING_PIN] = (good + 300) % 1024;
+  CHECK(report() == expected);
+  stub_analog[STEERING_PIN] = (good + 5) % 1024;
+  CHECK(report() == expected + 5);
+
+  // A jump that stays is taken after MAX_SKIPS skipped samples.
+  good = stub_analog[STEERING_PIN];
+  stub_analog[STEERING_PIN] = (good + 300) % 1024;
+  for (int i = 0; i < MAX_SKIPS; i++) {
+    CHECK(report() == expected + 5);
+  }
+  CHECK(report() == expected + 305);
+
+  // CENTER: the current position becomes zero.
+  send(hex("A50309"));
+  loop();
+  CHECK(report() == 0);
+
+  // Pedal offset moves the reading round the turn.
+  stub_analog[THROTTLE_PIN] = 900;
+  CHECK(readPedal(THROTTLE_PIN, 300) == 176);
+
+  // A full transmit buffer skips the report instead of blocking.
+  Serial.free_space = 5;
+  Serial.tx.clear();
+  stub_micros += REPORT_INTERVAL_US;
+  loop();
+  CHECK(Serial.tx.empty());
+  Serial.free_space = 64;
 
   // A frame with a broken CRC changes nothing.
   send(hex("A502080000FF"));
   loop();
-  CHECK(OCR1A == 400 && stub_digital[MOTOR_DIR] == LOW);
+  CHECK(stub_pwm[MOTOR_PWM] == 127 && stub_digital[MOTOR_DIR] == HIGH);
 
-  // Full counter-clockwise: DIR high, full duty.
+  // Full counter-clockwise: DIR low, PWM 255.
   send(hex("A502C801806C"));
   loop();
-  CHECK(stub_digital[MOTOR_DIR] == HIGH);
-  CHECK(OCR1A == 799);
+  CHECK(stub_digital[MOTOR_DIR] == LOW);
+  CHECK(stub_pwm[MOTOR_PWM] == 255);
+  CHECK(lastSequence == 200);
 
-  // Small commands still move the duty (1 step is 41 counts).
-  setMotor(41);
-  CHECK(OCR1A == 1);
-
-  // Zero force: PWM pin held low (MD20A brake), timer output off.
+  // Zero force: PWM 0 (MD20A brake).
   setMotor(0);
-  CHECK((TCCR1A & _BV(COM1A1)) == 0 && stub_digital[MOTOR_PWM] == LOW);
-
-  // CENTER is accepted and ignored; nothing is sent back.
-  send(hex("A502070040FD"));
-  send(hex("A50309"));
-  loop();
-  CHECK(OCR1A == 400);
-  CHECK(Serial.tx.empty());
+  CHECK(stub_pwm[MOTOR_PWM] == 0);
 
   // Watchdog: 200 ms without FORCE frames stops the motor.
+  send(hex("A502070040FD"));
+  loop();
+  CHECK(stub_pwm[MOTOR_PWM] == 127);
   stub_millis += COMMAND_TIMEOUT_MS + 1;
   loop();
-  CHECK((TCCR1A & _BV(COM1A1)) == 0 && stub_digital[MOTOR_PWM] == LOW);
+  CHECK(stub_pwm[MOTOR_PWM] == 0);
 
   if (failures == 0) {
     printf("all firmware tests passed\n");
