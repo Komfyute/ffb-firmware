@@ -18,8 +18,8 @@
 
 #include "protocol.h"
 
-const uint8_t MOTOR_PWM = 9;
-const uint8_t MOTOR_DIR = 8;
+const uint8_t MOTOR_PWM = 3;
+const uint8_t MOTOR_DIR = 4;
 const bool MOTOR_INVERT = false;
 
 // 1 Mbit/s is exact on a 16 MHz AVR (0 % baud error). The game must use the
@@ -39,30 +39,19 @@ const uint16_t PWM_TOP = 255;  // other boards: analogWrite
 unsigned long lastCommandMs = 0;
 FfbParser parser = {{0}, 0};
 
-void writeDuty(uint16_t duty) {
-#if defined(__AVR_ATmega328P__)
-  if (duty == 0) {
-    // OCR1A = 0 would still leave a one-clock pulse every period.
-    TCCR1A &= (uint8_t)~_BV(COM1A1);
-    digitalWrite(MOTOR_PWM, LOW);
-  } else {
-    OCR1A = duty;
-    TCCR1A |= _BV(COM1A1);
-  }
-#else
-  analogWrite(MOTOR_PWM, duty);
-#endif
-}
-
 // command: -32767..32767, positive = clockwise.
 void setMotor(long command) {
   command = constrain(command, -32767L, 32767L);
-  if (MOTOR_INVERT) {
-    command = -command;
+  if (command == 0) {
+    analogWrite(MOTOR_PWM, 0);
+    return;
   }
-  digitalWrite(MOTOR_DIR, command < 0 ? HIGH : LOW);
-  long magnitude = command < 0 ? -command : command;
-  writeDuty((uint16_t)((magnitude * PWM_TOP + 16383L) / 32767L));
+
+  digitalWrite(MOTOR_DIR, command > 0 ? HIGH : LOW);
+
+  long magnitude = command > 0 ? command : -command;
+  int pwm = map(magnitude, 0, 32767L, 0, 255);
+  analogWrite(MOTOR_PWM, pwm);
 }
 
 void setup() {
