@@ -5,7 +5,9 @@ const uint8_t MOTOR_DIR = 4;
 
 const uint8_t STEERING_PIN = A0;
 const uint8_t THROTTLE_PIN = A1;
-const uint8_t BRAKE_PIN = A2;
+const uint8_t BRAKE_PIN = A3;
+const uint8_t SHIFT_UP_PIN = 5;
+const uint8_t SHIFT_DOWN_PIN = 6;
 
 const unsigned long BAUD_RATE = 1000000;
 const unsigned long REPORT_INTERVAL_US = 1000;
@@ -25,12 +27,14 @@ void setMotor(long command) {
 
   digitalWrite(MOTOR_DIR, command > 0 ? HIGH : LOW);
   long magnitude = command > 0 ? command : -command;
-  analogWrite(MOTOR_PWM, (int)map(magnitude, 0, 32767L, 0, 255));
+  analogWrite(MOTOR_PWM, (int)map(magnitude, 0, 32767L, 0, 48));
 }
 
 void setup() {
   pinMode(MOTOR_PWM, OUTPUT);
   pinMode(MOTOR_DIR, OUTPUT);
+  pinMode(SHIFT_UP_PIN, INPUT);
+  pinMode(SHIFT_DOWN_PIN, INPUT);
   setMotor(0);
   Serial.begin(BAUD_RATE);
 }
@@ -63,7 +67,7 @@ void loop() {
     int throttle = analogRead(THROTTLE_PIN);
     int brake = analogRead(BRAKE_PIN);
 
-    uint8_t frame[7];
+    uint8_t frame[9];
     frame[0] = 0xA5;
     frame[1] = (uint8_t)handle;
     frame[2] = (uint8_t)(handle >> 8);
@@ -71,8 +75,10 @@ void loop() {
     frame[4] = (uint8_t)(throttle >> 8);
     frame[5] = (uint8_t)brake;
     frame[6] = (uint8_t)(brake >> 8);
-    if (Serial.availableForWrite() >= 7) {
-      Serial.write(frame, 7);
+    frame[7] = (uint8_t)!digitalRead(SHIFT_UP_PIN);
+    frame[8] = (uint8_t)!digitalRead(SHIFT_DOWN_PIN);
+    if (Serial.availableForWrite() >= 9) {
+      Serial.write(frame, 9);
     }
   }
 }
